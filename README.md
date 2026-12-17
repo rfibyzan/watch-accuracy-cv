@@ -89,8 +89,8 @@ Angka untuk dua rekaman mengasumsikan galat selisih 0,05 detik per rekaman. Asum
 ## Batasan
 
 - Jam harus memiliki jarum detik di tengah dial. Jarum detik kecil di sub-dial belum didukung.
-- Aplikasi hanya membaca jarum detik, jadi selisih yang tampil selalu antara -30 dan +30 detik.
-- Jarak dua rekaman sebaiknya tidak lebih dari 12 jam. Di atas itu, pergeseran lebih dari 30 detik tidak bisa dibedakan.
+- Tanpa model AI, aplikasi hanya membaca jarum detik, jadi selisih yang tampil selalu antara -30 dan +30 detik.
+- Tanpa model AI, jarak dua rekaman sebaiknya tidak lebih dari 12 jam. Di atas itu, pergeseran lebih dari 30 detik tidak bisa dibedakan.
 - Jam mekanikal terbaca 0,05 sampai 0,1 detik lebih lambat karena jarumnya melompat per detak. Nilainya sama di tiap rekaman, jadi lajunya tetap benar.
 - Laju jam mekanikal berubah menurut posisi dan sisa tenaga pegas. Simpan jam pada posisi yang sama di antara dua rekaman.
 - Jika HP atau jam bergeser selama rekaman, hasilnya bisa salah. Aplikasi menampilkan peringatan saat mendeteksinya.
@@ -103,6 +103,12 @@ Angka untuk dua rekaman mengasumsikan galat selisih 0,05 detik per rekaman. Asum
 ```
 
 Test membuat video sintetisnya sendiri dan tidak memakai internet. Prosesnya sekitar 8 menit.
+
+## Model AI keypoint (opsional)
+
+Model YOLO-pose menandai pusat jam, arah angka 12, dan ujung jarum jam, menit, dan detik. Aplikasi memakainya untuk menemukan dial pada posisi dan putaran apa pun, serta membaca jarum jam dan menit sehingga selisih di atas 30 detik ikut terukur. Jarum detik tetap dilacak dengan metode klasik karena lebih teliti.
+
+Letakkan file `watch_keypoints.onnx` di folder `models/`. Tanpa file itu, aplikasi berjalan seperti biasa. Dataset sintetis, konversi dataset publik, training di Colab, dan evaluasi dijelaskan di [docs/ai_keypoints.md](docs/ai_keypoints.md).
 
 ## Rencana berikutnya
 

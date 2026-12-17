@@ -33,7 +33,8 @@ def render():
         st.warning("Pilih dua sesi yang berbeda.")
         return
     a, b = sorted((sessions[first], sessions[second]), key=lambda s: s.t_mid)
-    result = pair_rate(a.t_mid, a.offset_s, a.sigma_offset, b.t_mid, b.offset_s, b.sigma_offset)
+    result = pair_rate(a.t_mid, a.offset_s, a.sigma_offset, b.t_mid, b.offset_s, b.sigma_offset,
+                       a.full_offset_s, b.full_offset_s)
 
     rate, cosc, offset = st.columns(3)
     rate.metric("Laju", f"{signed(result.rate_s_per_day)} ± {number(result.u95)} s/d")

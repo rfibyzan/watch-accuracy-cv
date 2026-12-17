@@ -222,6 +222,9 @@ def _show_result(m):
     else:
         offset.metric("Selisih terhadap NTP",
                       f"{signed(m.offset_s, 2)} ± {number(2 * m.sigma_offset, 2)} detik")
+    if m.full_offset_s is not None and abs(m.full_offset_s) >= 30:
+        offset.caption(f"Selisih lengkap dari jarum jam dan menit: {signed(m.full_offset_s, 2)} "
+                       "detik")
     rate.metric("Laju, estimasi kasar dari satu rekaman",
                 f"{signed(m.fit.rate_s_per_day)} ± {number(2 * m.fit.sigma_rate)} s/d")
     st.caption(f"Acuan: {m.times.label}. Jarum terbaca di {m.track.read_fraction:.0%} frame. "
@@ -245,6 +248,6 @@ def _show_result(m):
     name = st.text_input("Nama jam", key="watch_name").strip()
     if st.button("Simpan sesi", disabled=not name or m.offset_s is None):
         save_session(Session(name, m.fit.t_mid, m.offset_s, m.sigma_offset, m.times.label,
-                             m.warnings),
+                             m.warnings, m.full_offset_s),
                      sessions_dir())
         st.success(f"Sesi {name} tersimpan. Lihat di halaman Hasil.")

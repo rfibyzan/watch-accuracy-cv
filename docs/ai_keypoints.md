@@ -9,9 +9,9 @@ Dokumen ini menjelaskan bagian AI: model YOLO-pose yang menemukan jam di citra d
 | Menemukan dial | HoughCircles, gagal jika dial tidak bulat jelas | Model AI, lalu tepi dial dihaluskan secara klasik |
 | Arah angka 12 | Indeks jam, hanya jika 12 kira-kira di atas (±15°) | Model AI di sudut berapa pun, lalu dirapatkan ke indeks jam |
 | Jarum detik | Pelacak gerak klasik | Tetap klasik, karena galatnya di bawah 0,1 derajat |
-| Jarum jam dan menit | Tidak dibaca | Model AI |
+| Jarum jam dan menit | Tidak dibaca | Model AI untuk sudut kasar, jarum menit dirapatkan secara klasik |
 
-Membaca jarum jam dan menit menghapus batas lama. Dulu selisih hanya terbaca dalam rentang ±30 detik dan jarak dua sesi paling lama 12 jam. Sekarang jarum detik memberi bagian halus, jarum menit memberi kelipatan menitnya. Selisih lengkap hanya dipakai jika bacaan jarum menit berada dalam 20 detik dari kelipatan menit yang dipilih. Jika tidak, aplikasi kembali ke cara lama.
+Membaca jarum jam dan menit menghapus batas lama. Dulu selisih hanya terbaca dalam rentang ±30 detik dan jarak dua sesi paling lama 12 jam. Sekarang jarum detik memberi bagian halus, jarum menit memberi kelipatan menitnya. Selisih lengkap hanya dipakai jika bacaan jarum menit berada dalam 20 detik dari kelipatan menit yang dipilih. Jika tidak, aplikasi kembali ke cara lama. Untuk laju, selisih lengkap baru dipakai jika jarak dua sesi lebih dari 12 jam.
 
 Model ini opsional. Tanpa file `models/watch_keypoints.onnx`, aplikasi berjalan seperti sebelumnya. Lokasi model juga bisa diatur lewat variabel lingkungan `WATCH_KEYPOINT_MODEL`. Model dibaca oleh OpenCV (`cv2.dnn`), jadi aplikasi tidak memerlukan PyTorch.
 
@@ -84,11 +84,32 @@ Ultralytics berlisensi AGPL-3.0. Untuk tugas akhir ini aman, tetapi perlu disebu
 - galat waktu jam:menit hasil baca model, dalam menit
 - pembanding: deteksi dial klasik (HoughCircles dan indeks jam), dengan galat arah 12 dihitung untuk semua citra dan untuk citra yang angka 12-nya dalam ±15° dari atas
 
-Untuk membaca selisih lengkap, galat jarum menit harus di bawah sekitar 2 derajat (20 detik). Aplikasi membaca 9 frame dan memakai mediannya, sehingga galat acak per frame ikut berkurang.
+Untuk membaca selisih lengkap, galat jarum menit harus di bawah sekitar 2 derajat (20 detik). Aplikasi membaca 9 frame: model memberi sudut kasar jarum jam dan menit (median 9 frame), lalu sudut jarum menit dirapatkan pada median ke-9 frame itu. Di citra median, jarum detik hilang karena terus berputar, sedangkan jarum menit hampir diam.
 
 ### Hasil uji latih singkat
 
-Sedang dijalankan: 3.600 citra sintetis 416 px, 12 epoch di CPU. Angkanya menyusul di commit berikutnya.
+Model `yolo11n-pose`, 3.600 citra sintetis 416 px, 12 epoch di CPU (sekitar 75 menit). Ini hanya uji jalannya alur, bukan model akhir. Diuji pada 300 citra sintetis baru (seed lain, tidak dipakai saat training):
+
+| Ukuran | Model AI | Klasik (Hough + indeks) |
+|---|---|---|
+| Jam terdeteksi | 100% | 96,3% |
+| Galat pusat, median (pecahan radius) | 0,12 | 0,05 |
+| Galat arah 12, median, semua putaran | 15,0° | 26,3° |
+| Galat arah 12, median, angka 12 dalam ±15° dari atas | 7,8° | 4,9° |
+| Galat jarum jam, median | 11,0° | tidak dibaca |
+| Galat jarum menit, median | 8,8° | tidak dibaca |
+| Galat jarum detik, median | 7,1° | (pelacak gerak, di video) |
+| Jam:menit tepat dalam 1 menit | 14% | tidak dibaca |
+
+Jarum menit dari model lalu dirapatkan secara klasik (`refine_hand`). Jika pusat dial dan arah 12 tepat, perapatan ini menurunkan galat jarum menit dari median 8,2° menjadi 0,18°, dan 89% bacaan masuk dalam 2° (150 citra uji). Dengan pusat dan arah 12 dari model 12 epoch ini, hasilnya baru 19% dalam 2°, karena galat pusat dan arah 12 model masih besar.
+
+Kesimpulan sementara:
+
+1. Alurnya sudah jalan dari data sintetis sampai ONNX di aplikasi.
+2. Model AI sudah lebih baik dari metode klasik untuk menemukan jam pada putaran bebas, tetapi kalah teliti saat angka 12 di atas. Karena itu arah 12 dari model selalu dirapatkan ke indeks jam.
+3. Untuk membaca selisih lengkap, galat pusat dan arah 12 harus turun jauh. Langkahnya: training di GPU (100 epoch, 10.000+ citra, 640 px), menambah data publik, lalu menguji pada foto jam asli.
+
+Karena itu selisih lengkap dari AI hanya dipakai untuk laju bila jarak dua sesi lebih dari 12 jam, disertai peringatan. Di bawah 12 jam, laju tetap dihitung dari jarum detik saja.
 
 ## Batasan
 

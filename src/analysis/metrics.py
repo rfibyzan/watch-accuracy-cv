@@ -16,14 +16,22 @@ class PairResult:
     warnings: list[str] = field(default_factory=list)
 
 
-def pair_rate(t1, offset1, sigma1, t2, offset2, sigma2) -> PairResult:
+def pair_rate(t1, offset1, sigma1, t2, offset2, sigma2, full1=None, full2=None) -> PairResult:
+    """full1/full2: selisih lengkap dari jarum jam dan menit. Jika keduanya ada, perubahan
+    selisih tidak perlu dibungkus ke +-30 detik, jadi jarak sesi boleh lebih dari 12 jam."""
     if t1 == t2:
         raise ValueError("Kedua sesi direkam pada waktu yang sama")
     if t2 < t1:
-        t1, offset1, t2, offset2 = t2, offset2, t1, offset1
+        t1, offset1, t2, offset2, full1, full2 = t2, offset2, t1, offset1, full2, full1
 
     gap_days = (t2 - t1) / 86400
     warnings = []
+    if full1 is not None and full2 is not None:
+        return PairResult(
+            rate_s_per_day=float((full2 - full1) / gap_days),
+            u95=float(2 * np.hypot(sigma1, sigma2) / gap_days),
+            gap_days=gap_days,
+        )
     if t2 - t1 > MAX_UNAMBIGUOUS_GAP_S:
         warnings.append(
             "Jarak sesi lebih dari 12 jam. Jika jam bergeser lebih dari 30 detik, "

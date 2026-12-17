@@ -14,6 +14,7 @@ class Session:
     sigma_offset: float
     label: str
     warnings: list[str] = field(default_factory=list)
+    full_offset_s: float | None = None  # selisih lengkap dari jarum jam dan menit (model AI)
 
 
 def save_session(session: Session, root) -> Path:

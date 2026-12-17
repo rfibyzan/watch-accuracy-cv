@@ -14,10 +14,14 @@ from reference.file_clock import FileClockReference
 from vision.angle import angle_to_seconds, unwrap_seconds, wrap30
 from vision.dial import UNKNOWN_TWELVE_SIGMA_DEG, Dial, detect_dial
 from vision.hands import HandTrack, track_second_hand
+from vision.keypoints import (
+    coarse_offset, dial_from_keypoints, full_offset, load_model, read_time12, utc_offset,
+)
 from vision.motion import moved_during_recording
 
 MIN_READ_FRACTION = 0.5
 MAX_PLAUSIBLE_RATE = 300.0
+COARSE_SAMPLES = 9  # frame yang dibaca model untuk jarum jam dan menit
 QUARTZ_LAG_S = 0.5  # jarum yang diam satu detik rata-rata tertinggal setengah detik
 
 
@@ -35,11 +39,15 @@ class Measurement:
     sigma_offset: float
     warnings: list[str]
     notes: list[str] = field(default_factory=list)
+    # Selisih penuh (lebih dari +-30 detik) dari jarum jam dan menit; None tanpa model AI.
+    full_offset_s: float | None = None
 
 
-def propose_dial(source, samples=9) -> Dial | None:
+def propose_dial(source, samples=9, model=None) -> Dial | None:
+    """Model keypoint lebih dulu jika tersedia, lalu deteksi lingkaran klasik."""
     positions = np.linspace(0, source.frame_count - 1, samples).astype(int)
-    return _dial_in(list(_pick(source, positions).values()))
+    images = list(_pick(source, positions).values())
+    return _dial_by_model(images, model or load_model()) or _dial_in(images)
 
 
 def measure_with_fallback(source, dial: Dial) -> Measurement:
@@ -52,7 +60,7 @@ def measure_with_fallback(source, dial: Dial) -> Measurement:
         return measure(source, FileClockReference(), dial, [warning])
 
 
-def measure(source, reference: TimeReference, dial: Dial, warnings=()) -> Measurement:
+def measure(source, reference: TimeReference, dial: Dial, warnings=(), model=None) -> Measurement:
     times = reference.resolve(source)
     warnings = [*warnings, *times.warnings]
     track = track_second_hand(source, times.t_ref, dial)
@@ -84,6 +92,13 @@ def measure(source, reference: TimeReference, dial: Dial, warnings=()) -> Measur
         notes.append("Jarum bergerak sekali per detik (jam quartz). Selisih sudah dikoreksi "
                      "0,5 detik karena jarum diam di antara dua detak.")
 
+    full = None
+    if times.absolute:
+        full = _full_offset(source, times.t_ref, dial, offset, model or load_model())
+        if full is not None and abs(full) >= 30:
+            notes.append("Jarum jam dan menit dibaca oleh model AI, sehingga selisih di atas "
+                         "30 detik juga terukur.")
+
     center = fit.offset_s
     raw = seconds - track.t_ref % 60
     return Measurement(
@@ -96,7 +111,33 @@ def measure(source, reference: TimeReference, dial: Dial, warnings=()) -> Measur
                                    + (dial.theta12_sigma_deg / 6) ** 2)),
         warnings=warnings,
         notes=notes if times.absolute else [],
+        full_offset_s=full,
     )
+
+
+def _dial_by_model(images, model) -> Dial | None:
+    if model is None or not images:
+        return None
+    middle = images[len(images) // 2]
+    found = model.predict(middle)
+    if not found:
+        return None
+    still = np.median(np.stack([cv2.cvtColor(i, cv2.COLOR_BGR2GRAY) for i in images]), axis=0)
+    return dial_from_keypoints(found[0], still.astype(np.uint8))
+
+
+def _full_offset(source, t_ref, dial, fine_offset, model) -> float | None:
+    if model is None:
+        return None
+    positions = np.linspace(0, source.frame_count - 1, COARSE_SAMPLES).astype(int)
+    readings, times = [], []
+    for i, image in _pick(source, positions).items():
+        found = [k for k in model.predict(image)
+                 if np.hypot(*(k.points[0] - (dial.cx, dial.cy))) < 0.3 * dial.r]
+        readings.append(read_time12(found[0], dial.theta12_deg) if found else None)
+        times.append(t_ref[i])
+    coarse = coarse_offset(readings, times, utc_offset(float(np.median(t_ref))))
+    return full_offset(fine_offset, coarse)
 
 
 def _pick(source, positions) -> dict[int, np.ndarray]:

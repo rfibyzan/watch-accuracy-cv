@@ -7,8 +7,9 @@ from capture.source import VideoFileSource
 from tools.synthetic_watch import WatchParams, render_frame, true_dial
 from vision.keypoints import (
     TWELVE_RADIUS, WatchKeypoints, coarse_offset, decode, dial_from_keypoints, full_offset,
-    letterbox, load_model, read_time12,
+    letterbox, load_model, read_time12, refine_hand,
 )
+from vision.dial import Dial
 
 
 def watch_keypoints(cx, cy, r, time_s, theta12=0.0, score=0.9):
@@ -51,10 +52,22 @@ def test_read_time12(time_s, theta12):
 
 
 def test_coarse_offset_wraps_around_twelve():
-    t = np.array([1000.0, 1010.0, 1020.0])
-    readings = (t + 25200 - 75) % 43200  # zona +7 jam, jam lambat 75 detik
-    assert coarse_offset(list(readings), t, 25200) == pytest.approx(-75)
-    assert coarse_offset([None, None, readings[0]], t, 25200) is None
+    t = 43200 * 5 + 43190.0  # 10 detik sebelum pergantian 12 jam
+    shown = (t + 25200 - 75) % 43200  # zona +7 jam, jam lambat 75 detik
+    assert coarse_offset(shown, t, 25200) == pytest.approx(-75)
+
+
+@pytest.mark.parametrize("rough_error", [-9, 0, 11])
+def test_refine_minute_hand_on_still_image(rough_error):
+    import cv2
+    p = WatchParams(noise_sigma=4, blur_px=1, tilt_deg=0)
+    frames = [cv2.cvtColor(render_frame(p.start_unix + t, p), cv2.COLOR_BGR2GRAY)
+              for t in np.linspace(0, 59, 9)]
+    still = np.median(frames, axis=0).astype(np.uint8)
+    true_minute = (p.start_unix + 29.5) / 10 % 360
+    dial = Dial(*true_dial(p))
+    got = refine_hand(still, dial, true_minute + rough_error)
+    assert (got - true_minute + 180) % 360 - 180 == pytest.approx(0, abs=1.0)  # 10 detik
 
 
 def test_full_offset_combines_minute_and_second_hand():
@@ -68,10 +81,13 @@ def test_pair_rate_with_full_offsets_has_no_twelve_hour_limit():
     day = 86400
     result = pair_rate(0, 10.0, 0.05, day, 20.0, 0.05, full1=70.0, full2=140.0)
     assert result.rate_s_per_day == pytest.approx(70)
-    assert result.warnings == []
+    assert "model AI" in result.warnings[0]
     plain = pair_rate(0, 10.0, 0.05, day, 20.0, 0.05)
     assert plain.rate_s_per_day == pytest.approx(10)
-    assert plain.warnings
+    assert "12 jam" in plain.warnings[0]
+    # Dalam 12 jam, jarum detik saja yang dipakai walau bacaan AI ada.
+    short = pair_rate(0, 10.0, 0.05, day / 4, 12.0, 0.05, full1=70.0, full2=200.0)
+    assert short.rate_s_per_day == pytest.approx(8)
 
 
 @pytest.mark.parametrize("rotation", [0, 70])
@@ -95,22 +111,21 @@ def test_missing_model_file_means_classical_only(tmp_path):
 
 
 class FakeModel:
-    """Model palsu yang selalu melihat jam di posisi sebenarnya, pada waktu tertentu."""
+    """Model palsu yang melihat jam di posisi sebenarnya, dengan jarum menit meleset."""
 
-    def __init__(self, p: WatchParams, shown_s):
+    def __init__(self, p: WatchParams, shown_s, minute_error_deg=0.0):
         self.dial = true_dial(p)
-        self.shown_s = shown_s
-        self.calls = 0
+        self.shown_s = shown_s + minute_error_deg * 10  # 1 derajat jarum menit = 10 detik
 
     def predict(self, image):
-        self.calls += 1
         return [watch_keypoints(*self.dial, self.shown_s)]
 
 
 def test_pipeline_reads_offset_beyond_thirty_seconds(make_clip, monkeypatch):
     path, p = make_clip(offset_s=95.0, duration_s=30, tilt_deg=4, noise_sigma=4, blur_px=1)
     monkeypatch.setattr(pipeline, "utc_offset", lambda _: 0.0)
-    model = FakeModel(p, (p.start_unix + 15 + 95.0) % 43200)
+    # Jarum menit dari model meleset 6 derajat (1 menit); perapatan klasik harus membetulkannya.
+    model = FakeModel(p, (p.start_unix + 15 + 95.0) % 43200, minute_error_deg=6)
     source = VideoFileSource(path)
     dial = pipeline.propose_dial(source, model=model)
     cx, cy, r = true_dial(p)

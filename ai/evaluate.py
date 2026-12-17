@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from vision.dial import detect_dial  # noqa: E402
 from vision.keypoints import (  # noqa: E402
-    KEYPOINTS, TWELVE_RADIUS, KeypointModel, WatchKeypoints, read_time12,
+    KEYPOINTS, TWELVE_RADIUS, KeypointModel, WatchKeypoints, dial_from_keypoints, hand_angle,
+    read_time12, refine_hand,
 )
 
 HANDS = ("hour", "minute", "second")
@@ -49,6 +50,25 @@ def direction(kp: WatchKeypoints, name):
 
 def angle_error(a, b):
     return float(abs((a - b + 180) % 360 - 180))
+
+
+def _hybrid(image, best, truth) -> dict:
+    """Jalur aplikasi: dial dari model lalu dihaluskan klasik, jarum menit dirapatkan klasik."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    dial = dial_from_keypoints(best, gray)
+    if dial is None:
+        return {}
+    row = {}
+    true_twelve, true_minute = direction(truth, "twelve"), direction(truth, "minute")
+    if true_twelve is not None:
+        row["hybrid_twelve_err_deg"] = angle_error(dial.theta12_deg, true_twelve)
+    rough = hand_angle(best, "minute", dial.theta12_deg)
+    if rough is not None and true_minute is not None:
+        refined = refine_hand(gray, dial, rough)
+        row["hybrid_minute_found"] = refined is not None
+        if refined is not None:
+            row["hybrid_minute_err_deg"] = angle_error(refined + dial.theta12_deg, true_minute)
+    return row
 
 
 def dial_radius(kp: WatchKeypoints):
@@ -82,6 +102,7 @@ def evaluate_image(image, truth: WatchKeypoints, model=None, classical=False) ->
                 if got is not None and want is not None:
                     diff = (got - want + HALF_DAY_S / 2) % HALF_DAY_S - HALF_DAY_S / 2
                     row["time_err_min"] = float(abs(diff) / 60)
+            row.update(_hybrid(image, best, truth))
     if classical:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         dial = detect_dial([gray])
@@ -111,6 +132,14 @@ def summarize(rows) -> dict:
         summary["center_err_r"] = stats("center_err_r")
         for name in ("twelve", *HANDS):
             summary[f"{name}_err_deg"] = stats(f"{name}_err_deg")
+        summary["hybrid_twelve_err_deg"] = stats("hybrid_twelve_err_deg")
+        summary["hybrid_minute_err_deg"] = stats("hybrid_minute_err_deg")
+        found = [r["hybrid_minute_found"] for r in rows if "hybrid_minute_found" in r]
+        if found:
+            summary["hybrid_minute_found_rate"] = float(np.mean(found))
+        minute = [r["hybrid_minute_err_deg"] for r in rows if "hybrid_minute_err_deg" in r]
+        if minute:
+            summary["hybrid_minute_within_2_deg"] = float(np.mean(np.asarray(minute) <= 2))
         times = [r["time_err_min"] for r in rows if "time_err_min" in r]
         if times:
             summary["time_within_1_min"] = float(np.mean(np.asarray(times) <= 1))

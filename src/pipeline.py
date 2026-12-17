@@ -15,7 +15,8 @@ from vision.angle import angle_to_seconds, unwrap_seconds, wrap30
 from vision.dial import UNKNOWN_TWELVE_SIGMA_DEG, Dial, detect_dial
 from vision.hands import HandTrack, track_second_hand
 from vision.keypoints import (
-    coarse_offset, dial_from_keypoints, full_offset, load_model, read_time12, utc_offset,
+    coarse_offset, dial_from_keypoints, full_offset, hand_angle, load_model, refine_hand,
+    time_from_angles, utc_offset,
 )
 from vision.motion import moved_during_recording
 
@@ -127,17 +128,36 @@ def _dial_by_model(images, model) -> Dial | None:
 
 
 def _full_offset(source, t_ref, dial, fine_offset, model) -> float | None:
+    """Model membaca jarum jam dan menit secara kasar, lalu jarum menit dirapatkan secara klasik
+    pada median frame (jarum detik hilang di median). Selisih halus memilih kelipatan menitnya."""
     if model is None:
         return None
     positions = np.linspace(0, source.frame_count - 1, COARSE_SAMPLES).astype(int)
-    readings, times = [], []
-    for i, image in _pick(source, positions).items():
+    picked = _pick(source, positions)
+    hours, minutes = [], []
+    for image in picked.values():
         found = [k for k in model.predict(image)
                  if np.hypot(*(k.points[0] - (dial.cx, dial.cy))) < 0.3 * dial.r]
-        readings.append(read_time12(found[0], dial.theta12_deg) if found else None)
-        times.append(t_ref[i])
-    coarse = coarse_offset(readings, times, utc_offset(float(np.median(t_ref))))
-    return full_offset(fine_offset, coarse)
+        if found:
+            hour, minute = (hand_angle(found[0], n, dial.theta12_deg) for n in ("hour", "minute"))
+            if hour is not None and minute is not None:
+                hours.append(hour)
+                minutes.append(minute)
+    if len(minutes) < len(picked) / 2:
+        return None
+    still = np.median([cv2.cvtColor(i, cv2.COLOR_BGR2GRAY) for i in picked.values()], axis=0)
+    minute = refine_hand(still.astype(np.uint8), dial, _circular_median(minutes))
+    if minute is None:
+        return None
+    t_mid = float(np.mean([t_ref[i] for i in picked]))
+    time12 = time_from_angles(_circular_median(hours), minute)
+    return full_offset(fine_offset, coarse_offset(time12, t_mid, utc_offset(t_mid)))
+
+
+def _circular_median(angles_deg):
+    angles = np.asarray(angles_deg)
+    mean = np.degrees(np.angle(np.mean(np.exp(1j * np.radians(angles)))))
+    return float((mean + np.median((angles - mean + 180) % 360 - 180)) % 360)
 
 
 def _pick(source, positions) -> dict[int, np.ndarray]:

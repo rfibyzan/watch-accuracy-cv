@@ -10,3 +10,4 @@ runs/
 data/keypoints/
 data/public/
 data/raw/
+*.pt

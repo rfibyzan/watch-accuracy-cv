@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from vision.dial import UNKNOWN_TWELVE_SIGMA_DEG, Dial, _refine, snap_twelve
+from vision.dial import UNKNOWN_TWELVE_SIGMA_DEG, Dial, _refine, polar_unwrap, snap_twelve
 
 KEYPOINTS = ("center", "twelve", "hour", "minute", "second")
 TWELVE_RADIUS = 0.9  # sama dengan ai/synth.py
@@ -25,7 +25,12 @@ MIN_KEYPOINT_CONF = 0.5
 NMS_IOU = 0.5
 HALF_DAY_S = 12 * 3600
 MAX_COARSE_RESIDUAL_S = 20.0  # bacaan jarum menit harus dekat kelipatan menit dari bacaan halus
-MIN_COARSE_READINGS = 3
+# Pita jarum menit: di luar jangkauan jarum jam pada umumnya, di dalam indeks jam.
+MINUTE_BAND = (0.55, 0.75)
+REFINE_WINDOW_DEG = 15.0
+REFINE_CENTROID_DEG = 2.0
+REFINE_ANGLES = 1440
+MIN_REFINE_PEAK_MAD = 5.0
 
 
 @dataclass(frozen=True)
@@ -130,21 +135,43 @@ def read_time12(kp: WatchKeypoints, theta12_deg) -> float | None:
     hour, minute = hand_angle(kp, "hour", theta12_deg), hand_angle(kp, "minute", theta12_deg)
     if hour is None or minute is None:
         return None
-    seconds_in_hour = minute / 6 * 60
-    whole_hours = round(hour / 30 - seconds_in_hour / 3600) % 12
+    return time_from_angles(hour, minute)
+
+
+def refine_hand(gray, dial: Dial, rough_deg, band=MINUTE_BAND) -> float | None:
+    """Rapatkan sudut jarum (dari angka 12) ke garis jarum di citra diam, dengan pusat berat.
+
+    Model memberi perkiraan kasar; metode klasik ini memberi ketelitian di bawah satu derajat.
+    Pakai median beberapa frame sebagai citra diam supaya jarum detik hilang.
+    """
+    polar = polar_unwrap(gray, dial.cx, dial.cy, dial.r, *band, REFINE_ANGLES, 30).astype(float)
+    profile = np.abs(polar - np.median(polar, axis=0)).mean(axis=1)
+    per_deg = REFINE_ANGLES / 360
+    reach, near = int(REFINE_WINDOW_DEG * per_deg), int(REFINE_CENTROID_DEG * per_deg)
+    rough_bin = int(round((rough_deg + dial.theta12_deg) % 360 * per_deg))
+    offsets = np.arange(-reach - near, reach + near + 1)
+    window = profile[(rough_bin + offsets) % REFINE_ANGLES]
+    peak = near + int(np.argmax(window[near:-near]))
+    spread = 1.4826 * np.median(np.abs(profile - np.median(profile))) + 1e-6
+    if window[peak] - np.median(profile) < MIN_REFINE_PEAK_MAD * spread:
+        return None
+    local = slice(peak - near, peak + near + 1)
+    weight = np.clip(window[local] - (window[peak] + np.median(profile)) / 2, 0, None)
+    center = np.sum(weight * offsets[local]) / weight.sum()
+    return float(((rough_bin + center) / per_deg - dial.theta12_deg) % 360)
+
+
+def time_from_angles(hour_deg, minute_deg) -> float:
+    """Detik sejak pukul 12.00 dari sudut jarum jam dan menit (derajat dari angka 12)."""
+    seconds_in_hour = minute_deg / 6 * 60
+    whole_hours = round(hour_deg / 30 - seconds_in_hour / 3600) % 12
     return whole_hours * 3600 + seconds_in_hour
 
 
-def coarse_offset(readings, t_ref, utc_offset_s) -> float | None:
-    """Selisih jam terhadap waktu lokal, dalam rentang +-6 jam, dari beberapa frame."""
-    diffs = [(watch - (t + utc_offset_s)) % HALF_DAY_S
-             for watch, t in zip(readings, t_ref) if watch is not None]
-    if len(diffs) < MIN_COARSE_READINGS:
-        return None
-    phase = np.exp(2j * np.pi * np.asarray(diffs) / HALF_DAY_S)
-    center = np.angle(np.mean(phase)) * HALF_DAY_S / (2 * np.pi)
-    spread = (np.asarray(diffs) - center + HALF_DAY_S / 2) % HALF_DAY_S - HALF_DAY_S / 2
-    return float(center + np.median(spread))
+def coarse_offset(time12, t_ref, utc_offset_s) -> float:
+    """Selisih jam terhadap waktu lokal, dalam rentang +-6 jam."""
+    return float((time12 - (t_ref + utc_offset_s) + HALF_DAY_S / 2) % HALF_DAY_S
+                 - HALF_DAY_S / 2)
 
 
 def full_offset(fine_s, coarse_s) -> float | None:

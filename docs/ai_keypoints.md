@@ -153,4 +153,3 @@ Setelah perbaikan, video uji terbaca sama dengan metode klasik: selisih 9,925 de
 - Sudut dibaca langsung di citra. Pada kamera yang sangat miring, sudut di citra berbeda dari sudut di dial. Metode klasik untuk jarum detik sudah mengoreksinya lewat harmonik di regresi, tetapi bacaan jarum jam dan menit belum.
 - Jarum detik pada sub-dial belum didukung.
 - Model baru diuji pada 25 foto jam asli. Uji pada video jam tangan asli yang direkam dengan aplikasi ini belum dilakukan.
-- Video sintetis menggambar jarum jam dan menit dalam UTC, sedangkan aplikasi menganggap jam menunjukkan waktu lokal laptop. Dengan model aktif, video contoh menampilkan selisih lengkap sekitar 5 jam di laptop WIB (−7 jam dalam putaran 12 jam). Selisih halus dan laju tidak terpengaruh.

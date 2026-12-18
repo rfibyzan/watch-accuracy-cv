@@ -111,8 +111,46 @@ Kesimpulan sementara:
 
 Karena itu selisih lengkap dari AI hanya dipakai untuk laju bila jarak dua sesi lebih dari 12 jam, disertai peringatan. Di bawah 12 jam, laju tetap dihitung dari jarum detik saja.
 
+### Hasil training GPU (`watchhands_v1`)
+
+Model `yolo11n-pose`, 640 px, 80 epoch di GPU Colab, data campuran citra sintetis dan WatchHands (119 foto latih, 25 validasi, 25 uji). File ekspornya `watch_keypoints_watchhands_v1.onnx` (11 MB), dipakai dengan nama `models/watch_keypoints.onnx`. mAP50-95 pose pada set validasi naik dari 0,31 (epoch 1) ke 0,976 (epoch 75), lalu mendatar sampai epoch 80. Inferensi lewat `cv2.dnn` sekitar 37 ms per frame 1280×720 di CPU laptop.
+
+Uji pada 300 citra sintetis baru dan 25 foto jam asli WatchHands yang tidak dipakai saat training:
+
+| Ukuran | Sintetis, v1 | Sintetis, klasik | WatchHands, v1 | WatchHands, klasik |
+|---|---|---|---|---|
+| Jam terdeteksi | 100% | 99,7% | 96% | 92% |
+| Galat pusat, median (pecahan radius) | 0,041 | 0,057 | 0,059 | 0,198 |
+| Galat arah 12, median, semua putaran | 3,2° | 24,7° | tidak berlabel | tidak berlabel |
+| Galat arah 12, median, angka 12 dalam ±15° dari atas | 2,8° | 2,9° | tidak berlabel | tidak berlabel |
+| Galat arah 12 setelah dirapatkan ke indeks, median | 1,6° | | | |
+| Galat jarum jam, median | 3,2° | tidak dibaca | 9,0° | tidak dibaca |
+| Galat jarum menit, median | 3,0° | tidak dibaca | 5,9° | tidak dibaca |
+| Galat jarum menit, p90 | 8,4° | | 141° | |
+| Galat jarum menit setelah dirapatkan, median | 1,6° | | 3,8° | |
+| Jarum menit dirapatkan dalam 2° | 59% | | 7 dari 15 | |
+| Jam:menit tepat dalam 1 menit | 55% | tidak dibaca | | |
+| Jam:menit tepat dalam 5 menit | 90% | tidak dibaca | | |
+
+Dibanding model uji CPU, galat pusat turun dari 0,12 ke 0,041 dan galat arah 12 dari 15° ke 3,2°. Pada foto asli, mediannya sudah dekat dengan hasil sintetis, tetapi ekornya panjang: 3 dari 22 foto meleset 148–177° pada jarum menit. Model kadang menukar jarum atau membaca ekor jarum sebagai ujungnya. Pemeriksaan selisih lengkap (bacaan menit harus dalam 20 detik dari kelipatan menit) hanya menolak sekitar sepertiga bacaan seperti ini, karena bacaan yang salah acak tetap jatuh dalam ±20 detik dengan peluang 40/60. Bacaan yang lolos membuat selisih lengkap salah beberapa menit. Karena itu selisih lengkap tetap hanya dipakai untuk laju bila jarak dua sesi lebih dari 12 jam, disertai peringatan. Angka WatchHands berasal dari 25 foto saja, jadi masih kasar.
+
+### Perbaikan pencocokan dial setelah memakai model asli
+
+Model v1 diuji juga pada video sintetis `tools/synthetic_watch.py`. Hasilnya, laju dua sesi terbaca 29,5 s/d, padahal yang diatur +5 s/d. Ada dua penyebab di `dial_from_keypoints`:
+
+1. Radius dial dihitung dari jarak titik 12 ke pusat. Pada video itu, indeks angka 12 sama dengan indeks jam lain, sehingga model menaruh titik 12 di dekat poros. Radius jadi 67 px (seharusnya 258 px) dan arah 12 meleset 38–46°, di luar jangkauan perapatan ke indeks.
+2. Galat pusat model sekitar 0,04 r sudah cukup untuk membuat perapatan tepi tersangkut pada lingkaran yang mencampur tepi dial dan tepi luar casing.
+
+Perbaikannya:
+
+- Radius awal diambil dari kotak casing. Titik 12 hanya dipakai untuk arah, dan hanya jika jaraknya dari pusat antara 0,75 dan 1,25 kali jarak yang diharapkan. Jika tidak, arah 12 dianggap kira-kira di atas, sama seperti metode klasik.
+- Tepi dial dirapatkan dari dua titik awal: pusat model dan lingkaran Hough di dalam kotak casing. Hasil yang dipakai adalah lingkaran dengan tepi paling tegas tepat di garisnya. Lingkaran campuran melewati celah di antara dua tepi, sehingga nilainya lebih rendah (19–20 berbanding 24–27 pada video uji).
+
+Setelah perbaikan, video uji terbaca sama dengan metode klasik: selisih 9,925 detik dan laju dua sesi +5 s/d. Test `test_real_model_two_sessions_error_below_one_second_per_day` memeriksanya setiap kali file model ada. Pada 40 pola noise, pusat model yang digeser 0,04–0,05 r masih berakhir pada tepi casing (r 8% terlalu besar) pada 1 pola. Ambiguitas tepi dial dan tepi casing ini juga ada pada metode klasik.
+
 ## Batasan
 
 - Sudut dibaca langsung di citra. Pada kamera yang sangat miring, sudut di citra berbeda dari sudut di dial. Metode klasik untuk jarum detik sudah mengoreksinya lewat harmonik di regresi, tetapi bacaan jarum jam dan menit belum.
 - Jarum detik pada sub-dial belum didukung.
-- Model belum diuji pada foto jam asli. Itu langkah berikutnya, bersama dataset publik.
+- Model baru diuji pada 25 foto jam asli. Uji pada video jam tangan asli yang direkam dengan aplikasi ini belum dilakukan.
+- Video sintetis menggambar jarum jam dan menit dalam UTC, sedangkan aplikasi menganggap jam menunjukkan waktu lokal laptop. Dengan model aktif, video contoh menampilkan selisih lengkap sekitar 5 jam di laptop WIB (−7 jam dalam putaran 12 jam). Selisih halus dan laju tidak terpengaruh.

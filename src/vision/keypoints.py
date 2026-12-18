@@ -14,10 +14,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from vision.dial import UNKNOWN_TWELVE_SIGMA_DEG, Dial, _refine, polar_unwrap, snap_twelve
+from vision.dial import (
+    UNKNOWN_TWELVE_SIGMA_DEG, WORK_SIZE, Dial, _edge_strength, _find_circle, _refine,
+    polar_unwrap, snap_twelve,
+)
 
 KEYPOINTS = ("center", "twelve", "hour", "minute", "second")
 TWELVE_RADIUS = 0.9  # sama dengan ai/synth.py
+TWELVE_REACH = (0.75, 1.25)  # jarak titik 12 yang wajar, relatif terhadap TWELVE_RADIUS * r
+MAX_SEED_SHIFT = 0.15  # jarak terjauh pusat Hough dari pusat model, relatif terhadap r
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "models" / "watch_keypoints.onnx"
 ENV_PATH = "WATCH_KEYPOINT_MODEL"
 MIN_SCORE = 0.4
@@ -108,17 +113,41 @@ def dial_from_keypoints(kp: WatchKeypoints, gray) -> Dial | None:
     if center is None:
         return None
     cx, cy = map(float, center)
-    twelve = kp.point("twelve")
-    if twelve is not None:
-        r = hypot(twelve[0] - cx, twelve[1] - cy) / TWELVE_RADIUS
-        theta12 = degrees(atan2(twelve[0] - cx, cy - twelve[1]))
-    else:
-        r = 0.85 * min(kp.box[2] - kp.box[0], kp.box[3] - kp.box[1]) / 2
-        theta12 = 0.0
+    r = 0.85 * min(kp.box[2] - kp.box[0], kp.box[3] - kp.box[1]) / 2
     if r < 20:
         return None
-    cx, cy, r = _refine(gray, cx, cy, r)
+    # Galat pusat model sekitar 0,04 r sudah bisa membuat _refine tersangkut pada lingkaran
+    # yang mencampur tepi dial dan tepi casing. Hough di dalam kotak casing kadang juga begitu.
+    # Rapatkan dari keduanya, lalu ambil lingkaran yang paling tepat di atas satu tepi.
+    seeds = [(cx, cy, r), *filter(None, [_hough_seed(gray, kp.box, cx, cy, r)])]
+    fits = [_refine(gray, *seed) for seed in seeds]
+    cx, cy, r = max(fits, key=lambda fit: _edge_strength(gray, *fit))
+    theta12 = 0.0
+    twelve = kp.point("twelve")
+    # Pada dial yang angka 12-nya tidak berbeda dari indeks lain, model bisa menaruh titik 12
+    # di mana saja, termasuk dekat poros. Titik itu hanya dipercaya jika jaraknya wajar.
+    if twelve is not None:
+        reach = hypot(twelve[0] - cx, twelve[1] - cy) / (TWELVE_RADIUS * r)
+        if TWELVE_REACH[0] <= reach <= TWELVE_REACH[1]:
+            theta12 = degrees(atan2(twelve[0] - cx, cy - twelve[1]))
     return snap_twelve(gray, Dial(cx, cy, r, theta12, UNKNOWN_TWELVE_SIGMA_DEG))
+
+
+def _hough_seed(gray, box, cx, cy, r):
+    """Lingkaran Hough di dalam kotak casing, hanya jika dekat dengan pusat dari model."""
+    h, w = gray.shape[:2]
+    x0, y0 = max(int(box[0]), 0), max(int(box[1]), 0)
+    x1, y1 = min(int(np.ceil(box[2])), w), min(int(np.ceil(box[3])), h)
+    if min(x1 - x0, y1 - y0) < 40:
+        return None
+    crop = gray[y0:y1, x0:x1]
+    circle = _find_circle(crop, WORK_SIZE / max(crop.shape))
+    if circle is None:
+        return None
+    hx, hy, hr = circle[0] + x0, circle[1] + y0, circle[2]
+    if hypot(hx - cx, hy - cy) > MAX_SEED_SHIFT * r:
+        return None
+    return float(hx), float(hy), float(hr)
 
 
 def hand_angle(kp: WatchKeypoints, name, theta12_deg) -> float | None:

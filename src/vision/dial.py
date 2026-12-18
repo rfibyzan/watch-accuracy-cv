@@ -133,6 +133,13 @@ def _find_circle(gray, scale):
     return np.ravel(circles[0])[:3] / scale
 
 
+def _edge_strength(gray, cx, cy, r):
+    """Kuat tepi rata-rata tepat di lingkaran. Lingkaran yang mencampur dua tepi melewati
+    celah di antara keduanya pada sebagian sudut, sehingga nilainya lebih rendah."""
+    polar = polar_unwrap(gray, cx, cy, r, 0.985, 1.015, N_ANGLES, 7).astype(float)
+    return float(np.abs(np.gradient(polar, axis=1)).max(axis=1).mean())
+
+
 def _refine(gray, cx, cy, r):
     """Cocokkan lingkaran ke tepi dial yang paling tegas di sekitar tebakan awal."""
     start, stop, n_radii = 0.75, 1.25, 200

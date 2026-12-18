@@ -6,7 +6,7 @@ from analysis.metrics import pair_rate
 from capture.source import VideoFileSource
 from tools.synthetic_watch import WatchParams, render_frame, true_dial
 from vision.keypoints import (
-    TWELVE_RADIUS, WatchKeypoints, coarse_offset, decode, dial_from_keypoints, full_offset,
+    DEFAULT_PATH, TWELVE_RADIUS, WatchKeypoints, coarse_offset, decode, dial_from_keypoints, full_offset,
     letterbox, load_model, read_time12, refine_hand,
 )
 from vision.dial import Dial
@@ -106,6 +106,34 @@ def test_dial_from_rough_keypoints_is_refined(rotation):
     assert (dial.theta12_deg - rotation + 180) % 360 - 180 == pytest.approx(0, abs=0.5)
 
 
+def test_twelve_keypoint_near_hub_is_ignored():
+    """Dial tanpa tanda 12 khusus: model menaruh titik 12 dekat poros. Radius dan arah 12
+    harus tetap benar, dari kotak casing dan indeks jam."""
+    import cv2
+    p = WatchParams(noise_sigma=4, blur_px=1)
+    gray = cv2.cvtColor(render_frame(p.start_unix + 7, p), cv2.COLOR_BGR2GRAY)
+    cx, cy, r = true_dial(p)
+    kp = watch_keypoints(cx, cy, r, 0)
+    kp.points[1] = [cx + 0.11 * r, cy - 0.11 * r]  # 46 derajat, 0,15 radius
+    dial = dial_from_keypoints(kp, gray)
+    assert dial.r == pytest.approx(r, rel=0.03)
+    assert (dial.theta12_deg + 180) % 360 - 180 == pytest.approx(0, abs=0.5)
+
+
+def test_model_center_error_does_not_trap_edge_fit():
+    """Galat pusat model sebesar biasanya (0,04 r) tidak boleh membuat tepi dial
+    tercampur dengan tepi casing."""
+    import cv2
+    cv2.setRNGSeed(0)  # noise render_frame memakai RNG global OpenCV
+    p = WatchParams(tilt_deg=8, noise_sigma=6, blur_px=2)
+    gray = cv2.cvtColor(render_frame(p.start_unix + 7, p), cv2.COLOR_BGR2GRAY)
+    cx, cy, r = true_dial(p)
+    expected = dial_from_keypoints(watch_keypoints(cx, cy, r, 0), gray)
+    dial = dial_from_keypoints(watch_keypoints(cx, cy - 0.04 * r, r, 0), gray)
+    assert np.hypot(dial.cx - expected.cx, dial.cy - expected.cy) < 0.01 * r
+    assert dial.r == pytest.approx(expected.r, rel=0.01)
+
+
 def test_missing_model_file_means_classical_only(tmp_path):
     assert load_model(tmp_path / "tidak-ada.onnx") is None
 
@@ -134,3 +162,19 @@ def test_pipeline_reads_offset_beyond_thirty_seconds(make_clip, monkeypatch):
     assert m.offset_s == pytest.approx(-25.0, abs=0.15)  # jarum detik saja: 95 - 120
     assert m.full_offset_s == pytest.approx(95.0, abs=0.15)
     assert any("AI" in note for note in m.notes)
+
+
+@pytest.mark.skipif(not DEFAULT_PATH.is_file(), reason="file model tidak ada di models/")
+def test_real_model_two_sessions_error_below_one_second_per_day(make_clip):
+    """Kriteria yang sama dengan jalur klasik, dengan dial dari model hasil training."""
+    model = load_model(DEFAULT_PATH)
+    real = dict(tilt_deg=8, noise_sigma=6, blur_px=2, rate_s_per_day=5)
+    sessions = []
+    for extra in (dict(offset_s=10), dict(offset_s=11.25, start_unix=WatchParams.start_unix + 21600)):
+        path, _ = make_clip(**real, **extra)
+        source = VideoFileSource(path)
+        dial = pipeline.propose_dial(source, model=model)
+        sessions.append(pipeline.measure(source, pipeline.BeaconReference(), dial, model=model))
+    a, b = sessions
+    result = pair_rate(a.fit.t_mid, a.offset_s, a.sigma_offset, b.fit.t_mid, b.offset_s, b.sigma_offset)
+    assert abs(result.rate_s_per_day - 5) < 1

@@ -22,6 +22,27 @@ def test_watch_seconds_applies_rate():
     assert watch_seconds(t, p) - t == pytest.approx(2.1, abs=1e-5)
 
 
+def test_hands_show_local_time():
+    """Jam tangan disetel ke waktu lokal: jarumnya sama dengan jam UTC yang maju 7 jam."""
+    from dataclasses import replace
+
+    from tools.synthetic_watch import render_frame
+    p = WatchParams()
+    t = p.start_unix + 3
+    local = render_frame(t, replace(p, utc_offset_s=7 * 3600))
+    shifted = render_frame(t, replace(p, offset_s=7 * 3600))
+    assert np.array_equal(local, shifted)
+    assert not np.array_equal(local, render_frame(t, p))
+
+
+def test_local_utc_offset_follows_laptop_time_zone():
+    import time
+
+    from tools.synthetic_watch import local_utc_offset
+    t = WatchParams.start_unix
+    assert local_utc_offset(t) == time.localtime(t).tm_gmtoff
+
+
 def test_watch_seconds_steps_with_beat():
     p = WatchParams(beats_per_s=8)
     assert watch_seconds(p.start_unix + 0.12, p) == p.start_unix

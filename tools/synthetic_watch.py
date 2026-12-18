@@ -1,6 +1,7 @@
 """Video jam analog sintetis di samping kode waktu, dengan laju yang diketahui."""
 import argparse
 import sys
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -40,6 +41,11 @@ class WatchParams:
     moved_during: tuple[float, float] = (0.5, 1.0)  # pecahan durasi rekaman
     minute_hand: float = 0.78  # panjang jarum menit, pecahan radius
     slim_indices: bool = False
+    utc_offset_s: float = 0  # zona waktu yang disetel di jam; aplikasi menganggapnya zona laptop
+
+
+def local_utc_offset(unix_s) -> float:
+    return float(time.localtime(unix_s).tm_gmtoff)
 
 
 def watch_seconds(t, p: WatchParams) -> float:
@@ -58,7 +64,7 @@ def true_dial(p: WatchParams):
 def render_frame(t, p: WatchParams) -> np.ndarray:
     image = _face(p.dark_dial, p.slim_indices).copy()
     ink = (235, 235, 235) if p.dark_dial else (25, 25, 25)
-    shown = watch_seconds(t, p)
+    shown = watch_seconds(t, p) + p.utc_offset_s
     _hand(image, shown / 120, -0.1, 0.5, 14, ink)  # jarum jam: 360 derajat per 12 jam
     _hand(image, shown / 10, -0.1, p.minute_hand, 9, ink)
     _hand(image, shown * 6, -0.22, 0.88, 3, (40, 40, 220))
@@ -161,11 +167,15 @@ def main():
     parser.add_argument("--tilt", type=float, default=5)
     parser.add_argument("--noise", type=float, default=4)
     parser.add_argument("--no-beacon", action="store_true")
+    parser.add_argument("--utc-offset", type=float, default=None,
+                        help="zona waktu jam dalam jam, mis. 7 untuk WIB (bawaan: zona laptop)")
     args = parser.parse_args()
+    start = WatchParams.start_unix + args.after_hours * 3600
+    utc_offset_s = local_utc_offset(start) if args.utc_offset is None else args.utc_offset * 3600
     params = WatchParams(
         rate_s_per_day=args.rate,
         offset_s=args.offset + args.rate * args.after_hours / 24,
-        start_unix=WatchParams.start_unix + args.after_hours * 3600,
+        start_unix=start, utc_offset_s=utc_offset_s,
         duration_s=args.duration, fps=args.fps, tilt_deg=args.tilt,
         noise_sigma=args.noise, blur_px=1, beacon=not args.no_beacon,
     )

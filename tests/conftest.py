@@ -18,7 +18,10 @@ def make_clip(tmp_path_factory):
     return make
 
 
-@pytest.fixture(autouse=True)
-def no_keypoint_model(monkeypatch, tmp_path):
-    """Test lama memakai deteksi klasik, walaupun ada file model di models/."""
-    monkeypatch.setenv("WATCH_KEYPOINT_MODEL", str(tmp_path / "tidak-ada.onnx"))
+@pytest.fixture(scope="session", autouse=True)
+def no_keypoint_model(tmp_path_factory):
+    """Test lama memakai deteksi klasik, walaupun ada file model di models/.
+    Lingkup sesi, supaya berlaku juga untuk fixture berlingkup modul."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("WATCH_KEYPOINT_MODEL", str(tmp_path_factory.mktemp("model") / "tidak-ada.onnx"))
+        yield
